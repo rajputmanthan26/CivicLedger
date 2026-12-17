@@ -37,7 +37,7 @@ from ..security import (
     role_required,
     sanitize_text,
 )
-from ..services.blockchain_service import BlockchainUnavailableError
+from ..services.outbox_service import dispatch_status_update
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
@@ -353,25 +353,18 @@ def assign_complaint(complaint_id: int):
         tx_hash = None
         block_num = None
         if complaint.status != "assigned":
-            try:
-                receipt = bc_service.update_status(complaint.on_chain_id, "assigned", digest, "")
+            receipt, _outbox = dispatch_status_update(
+                session,
+                complaint,
+                "assigned",
+                digest,
+                "",
+                tx_type="ADMIN_ASSIGN",
+                bc_service=bc_service,
+            )
+            if receipt:
                 tx_hash = receipt["tx_hash"]
                 block_num = receipt["block_number"]
-                session.add(
-                    BlockchainTransaction(
-                        complaint_id=complaint.id,
-                        tx_type="ADMIN_ASSIGN",
-                        tx_hash=receipt["tx_hash"],
-                        block_number=receipt["block_number"],
-                        gas_used=receipt["gas_used"],
-                        contract_address=receipt["contract_address"],
-                        chain_id=receipt["chain_id"],
-                        status="confirmed",
-                        payload_hash=digest,
-                    )
-                )
-            except BlockchainUnavailableError as exc:
-                return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
 
         old_st = complaint.status
         complaint.status = "assigned"

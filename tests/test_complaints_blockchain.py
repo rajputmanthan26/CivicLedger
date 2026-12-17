@@ -314,6 +314,102 @@ def test_geo_search_validation_and_cache(client, monkeypatch):
     r1 = client.get("/api/geo/search?q=Virar%20West%20Station")
     assert r1.status_code == 200
     assert r1.get_json()["results"][0]["latitude"] == 19.4559
+
+
+def test_offline_evm_full_workflow_assign_officer_resolve_close_and_retry_all(app, client, monkeypatch):
+    citizen_token = login_token(client, "aarav.sharma@civicledger.edu", "Citizen@1234")
+    officer_token = login_token(client, "officer.water@civicledger.edu", "Officer@1234")
+    admin_token = login_token(client, "admin@civicledger.edu", "Admin@1234")
+
+    bc = app.extensions["blockchain_service"]
+    orig_register = bc.register_complaint
+    orig_update = bc.update_status
+    orig_upvote = bc.upvote_complaint
+
+    def _down(*_args, **_kwargs):
+        from app.services.blockchain_service import BlockchainUnavailableError
+
+        raise BlockchainUnavailableError("Simulated offline EVM node")
+
+    monkeypatch.setattr(bc, "register_complaint", _down)
+    monkeypatch.setattr(bc, "update_status", _down)
+    monkeypatch.setattr(bc, "upvote_complaint", _down)
+
+    # 1. Citizen submits while EVM is offline -> saved + outbox queued
+    c_res = client.post(
+        "/api/complaints",
+        headers={"Authorization": f"Bearer {citizen_token}"},
+        data={
+            "title": "Offline cloud resilience water leak",
+            "description": "Testing full assign, accept, resolve, close, and upvote while blockchain RPC is down.",
+            "category": "Water Supply",
+            "location_address": "Station Road Ward 12",
+            "ward_number": "Ward-12",
+            "city": "Vasai-Virar",
+        },
+        content_type="multipart/form-data",
+    )
+    assert c_res.status_code == 201
+    comp = c_res.get_json()["complaint"]
+    cid = comp["id"]
+    assert comp["blockchain_status"] == "FAILED"
+
+    # 2. Upvote works cleanly and queues in outbox
+    up = client.post(f"/api/complaints/{cid}/upvote", headers={"Authorization": f"Bearer {citizen_token}"})
+    assert up.status_code == 200
+    assert up.get_json()["upvote_count"] == 1
+
+    # 3. Admin assigns to water officer without 503
+    me_off = client.get("/api/auth/me", headers={"Authorization": f"Bearer {officer_token}"}).get_json()["user"]
+    assign_res = client.post(
+        f"/api/admin/complaints/{cid}/assign",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"department_id": comp["department_id"], "officer_id": me_off["id"], "remarks": "Dispatch field team"},
+    )
+    assert assign_res.status_code == 200
+    assert assign_res.get_json()["complaint"]["status"] == "assigned"
+
+    # 4. Officer accepts and resolves without 503
+    acc_res = client.post(
+        f"/api/complaints/{cid}/assignment-response",
+        headers={"Authorization": f"Bearer {officer_token}"},
+        json={"action": "accept", "reason": "On site"},
+    )
+    assert acc_res.status_code == 200
+    assert acc_res.get_json()["complaint"]["status"] == "in_progress"
+
+    res_upd = client.patch(
+        f"/api/complaints/{cid}/status",
+        headers={"Authorization": f"Bearer {officer_token}"},
+        data={"status": "resolved", "remarks": "Pipeline repaired"},
+        content_type="multipart/form-data",
+    )
+    assert res_upd.status_code == 200
+    assert res_upd.get_json()["complaint"]["status"] == "resolved"
+
+    # 5. Citizen confirms closure
+    fb = client.post(
+        f"/api/complaints/{cid}/feedback",
+        headers={"Authorization": f"Bearer {citizen_token}"},
+        json={"rating": 5, "comment": "Fixed quickly", "confirm_close": True},
+    )
+    assert fb.status_code == 200
+    assert fb.get_json()["complaint"]["status"] == "closed"
+
+    # 6. Restore EVM RPC and run admin retry-all -> confirms register + upvote + all status transitions
+    monkeypatch.setattr(bc, "register_complaint", orig_register)
+    monkeypatch.setattr(bc, "update_status", orig_update)
+    monkeypatch.setattr(bc, "upvote_complaint", orig_upvote)
+
+    retry_all = client.post("/api/blockchain/outbox/retry-all", headers={"Authorization": f"Bearer {admin_token}"})
+    assert retry_all.status_code == 200
+    results = retry_all.get_json()["results"]
+    assert len(results) >= 6
+    assert all(r["status"] == "CONFIRMED" for r in results)
+
+    verify_ok = client.post(f"/api/complaints/{cid}/verify")
+    assert verify_ok.status_code == 200
+    assert verify_ok.get_json()["proof"]["verified"] is True
     r2 = client.get("/api/geo/search?q=Virar%20West%20Station")
     assert r2.status_code == 200
     assert r2.get_json()["cached"] is True

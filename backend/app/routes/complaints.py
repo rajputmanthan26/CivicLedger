@@ -49,7 +49,12 @@ from ..security import (
 )
 from ..services.blockchain_service import BlockchainUnavailableError
 from ..services.escalation_worker import get_sla_settings
-from ..services.outbox_service import dispatch_register_complaint
+from ..services.outbox_service import (
+    dispatch_escalate_complaint,
+    dispatch_register_complaint,
+    dispatch_status_update,
+    dispatch_upvote_complaint,
+)
 
 complaints_bp = Blueprint("complaints", __name__, url_prefix="/api/complaints")
 
@@ -686,38 +691,20 @@ def upvote_complaint(complaint_id: int):
         if existing:
             return jsonify({"error": "You have already upvoted this complaint."}), 409
 
-        if not complaint.on_chain_id:
-            return jsonify({"error": "Complaint lacks an on-chain ID."}), 400
-
         citizen_hash = compute_citizen_hash(uid)
-        try:
-            receipt = bc_service.upvote_complaint(complaint.on_chain_id, citizen_hash)
-        except BlockchainUnavailableError as exc:
-            return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
+        receipt, _outbox = dispatch_upvote_complaint(session, complaint, citizen_hash, bc_service)
+        tx_hash = receipt["tx_hash"] if receipt else None
 
         session.add(
             ComplaintUpvote(
                 complaint_id=complaint.id,
                 user_id=uid,
                 citizen_hash=citizen_hash,
-                on_chain_tx_hash=receipt["tx_hash"],
+                on_chain_tx_hash=tx_hash,
             )
         )
         complaint.upvote_count += 1
 
-        session.add(
-            BlockchainTransaction(
-                complaint_id=complaint.id,
-                tx_type="UPVOTE_COMPLAINT",
-                tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
-                gas_used=receipt["gas_used"],
-                contract_address=receipt["contract_address"],
-                chain_id=receipt["chain_id"],
-                status="confirmed",
-                payload_hash=citizen_hash,
-            )
-        )
         record_audit_log(
             session,
             actor_id=uid,
@@ -725,7 +712,7 @@ def upvote_complaint(complaint_id: int):
             action="COMPLAINT_UPVOTED",
             resource_type="complaint",
             resource_id=complaint.tracking_code,
-            details={"tx_hash": receipt["tx_hash"]},
+            details={"tx_hash": tx_hash, "outbox_queued": receipt is None},
         )
 
         return jsonify({"upvote_count": complaint.upvote_count, "blockchain_receipt": receipt})
@@ -765,10 +752,9 @@ def submit_citizen_feedback(complaint_id: int):
         if payload.get("confirm_close") and complaint.status in ("resolved", "citizen_confirmation"):
             remarks = f"Citizen confirmed resolution (Rating: {payload['rating']}/5). {complaint.feedback_comment}"
             digest = compute_text_digest(remarks)
-            try:
-                receipt = bc_service.update_status(complaint.on_chain_id, "closed", digest, "")
-            except BlockchainUnavailableError as exc:
-                return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
+            receipt, _outbox = dispatch_status_update(
+                session, complaint, "closed", digest, "", tx_type="CITIZEN_CLOSE", bc_service=bc_service
+            )
 
             old_status = complaint.status
             complaint.status = "closed"
@@ -780,21 +766,8 @@ def submit_citizen_feedback(complaint_id: int):
                     new_status="closed",
                     remarks=remarks,
                     remark_digest=digest,
-                    on_chain_tx_hash=receipt["tx_hash"],
-                    block_number=receipt["block_number"],
-                )
-            )
-            session.add(
-                BlockchainTransaction(
-                    complaint_id=complaint.id,
-                    tx_type="CITIZEN_CLOSE",
-                    tx_hash=receipt["tx_hash"],
-                    block_number=receipt["block_number"],
-                    gas_used=receipt["gas_used"],
-                    contract_address=receipt["contract_address"],
-                    chain_id=receipt["chain_id"],
-                    status="confirmed",
-                    payload_hash=digest,
+                    on_chain_tx_hash=receipt["tx_hash"] if receipt else None,
+                    block_number=receipt["block_number"] if receipt else None,
                 )
             )
 
@@ -836,10 +809,9 @@ def reopen_complaint(complaint_id: int):
             return jsonify({"error": f"Cannot reopen complaint currently in '{complaint.status}' state."}), 400
 
         digest = compute_text_digest(reason)
-        try:
-            receipt = bc_service.update_status(complaint.on_chain_id, "reopened", digest, "")
-        except BlockchainUnavailableError as exc:
-            return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
+        receipt, _outbox = dispatch_status_update(
+            session, complaint, "reopened", digest, "", tx_type="REOPEN_COMPLAINT", bc_service=bc_service
+        )
 
         old_status = complaint.status
         complaint.status = "reopened"
@@ -855,21 +827,8 @@ def reopen_complaint(complaint_id: int):
                 new_status="reopened",
                 remarks=f"Reopen requested: {reason}",
                 remark_digest=digest,
-                on_chain_tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
-            )
-        )
-        session.add(
-            BlockchainTransaction(
-                complaint_id=complaint.id,
-                tx_type="REOPEN_COMPLAINT",
-                tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
-                gas_used=receipt["gas_used"],
-                contract_address=receipt["contract_address"],
-                chain_id=receipt["chain_id"],
-                status="confirmed",
-                payload_hash=digest,
+                on_chain_tx_hash=receipt["tx_hash"] if receipt else None,
+                block_number=receipt["block_number"] if receipt else None,
             )
         )
         if complaint.assigned_officer:
@@ -939,10 +898,9 @@ def respond_to_assignment(complaint_id: int):
             next_status = "in_progress" if "in_progress" in VALID_TRANSITIONS.get(complaint.status, set()) else None
             if next_status:
                 digest = compute_text_digest(f"Assignment accepted: {complaint.assignment_reason}")
-                try:
-                    receipt = bc_service.update_status(complaint.on_chain_id, next_status, digest, "")
-                except BlockchainUnavailableError as exc:
-                    return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
+                receipt, _outbox = dispatch_status_update(
+                    session, complaint, next_status, digest, "", tx_type="ASSIGNMENT_ACCEPTED", bc_service=bc_service
+                )
                 old_st = complaint.status
                 complaint.status = next_status
                 session.add(
@@ -953,21 +911,8 @@ def respond_to_assignment(complaint_id: int):
                         new_status=next_status,
                         remarks=f"Assignment accepted by {actor.full_name}. {reason}".strip(),
                         remark_digest=digest,
-                        on_chain_tx_hash=receipt["tx_hash"],
-                        block_number=receipt["block_number"],
-                    )
-                )
-                session.add(
-                    BlockchainTransaction(
-                        complaint_id=complaint.id,
-                        tx_type="ASSIGNMENT_ACCEPTED",
-                        tx_hash=receipt["tx_hash"],
-                        block_number=receipt["block_number"],
-                        gas_used=receipt["gas_used"],
-                        contract_address=receipt["contract_address"],
-                        chain_id=receipt["chain_id"],
-                        status="confirmed",
-                        payload_hash=digest,
+                        on_chain_tx_hash=receipt["tx_hash"] if receipt else None,
+                        block_number=receipt["block_number"] if receipt else None,
                     )
                 )
         else:
@@ -990,25 +935,12 @@ def respond_to_assignment(complaint_id: int):
             tx_hash = None
             block_num = None
             if target_st != complaint.status:
-                try:
-                    receipt = bc_service.update_status(complaint.on_chain_id, target_st, digest, "")
+                receipt, _outbox = dispatch_status_update(
+                    session, complaint, target_st, digest, "", tx_type="ASSIGNMENT_REJECTED", bc_service=bc_service
+                )
+                if receipt:
                     tx_hash = receipt["tx_hash"]
                     block_num = receipt["block_number"]
-                    session.add(
-                        BlockchainTransaction(
-                            complaint_id=complaint.id,
-                            tx_type="ASSIGNMENT_REJECTED",
-                            tx_hash=receipt["tx_hash"],
-                            block_number=receipt["block_number"],
-                            gas_used=receipt["gas_used"],
-                            contract_address=receipt["contract_address"],
-                            chain_id=receipt["chain_id"],
-                            status="confirmed",
-                            payload_hash=digest,
-                        )
-                    )
-                except BlockchainUnavailableError as exc:
-                    return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
             old_st = complaint.status
             complaint.status = target_st
             session.add(
@@ -1218,18 +1150,15 @@ def update_complaint_status(complaint_id: int):
                 else f"sha256:{first_up['sha256_hash']}"
             )
         remark_digest = compute_text_digest(remarks)
-
-        try:
-            receipt = bc_service.update_status(
-                on_chain_id=complaint.on_chain_id,
-                new_status=new_status,
-                remark_digest=remark_digest,
-                resolution_evidence_digest=res_digest,
-            )
-        except BlockchainUnavailableError as exc:
-            for s in saved_uploads:
-                (upload_dir / s["stored_filename"]).unlink(missing_ok=True)
-            return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
+        receipt, _outbox = dispatch_status_update(
+            session,
+            complaint,
+            new_status,
+            remark_digest,
+            res_digest,
+            tx_type="STATUS_UPDATE",
+            bc_service=bc_service,
+        )
 
         old_status = complaint.status
         complaint.status = new_status
@@ -1259,6 +1188,8 @@ def update_complaint_status(complaint_id: int):
                 )
             )
 
+        tx_hash = receipt["tx_hash"] if receipt else None
+        block_num = receipt["block_number"] if receipt else None
         session.add(
             ComplaintStatusHistory(
                 complaint_id=complaint.id,
@@ -1267,32 +1198,19 @@ def update_complaint_status(complaint_id: int):
                 new_status=new_status,
                 remarks=remarks,
                 remark_digest=remark_digest,
-                on_chain_tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
+                on_chain_tx_hash=tx_hash,
+                block_number=block_num,
             )
         )
 
-        session.add(
-            BlockchainTransaction(
-                complaint_id=complaint.id,
-                tx_type="STATUS_UPDATE",
-                tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
-                gas_used=receipt["gas_used"],
-                contract_address=receipt["contract_address"],
-                chain_id=receipt["chain_id"],
-                status="confirmed",
-                payload_hash=remark_digest,
-            )
-        )
-
+        tx_msg = f"On-chain Tx: {tx_hash[:18]}..." if tx_hash else "Queued in blockchain outbox for retry"
         if complaint.citizen:
             _notify_user(
                 session,
                 complaint.citizen,
                 complaint.id,
                 f"Status Updated ({complaint.tracking_code}): {new_status.replace('_', ' ').title()}",
-                f"Remarks: {remarks} (On-chain Tx: {receipt['tx_hash'][:18]}...)",
+                f"Remarks: {remarks} ({tx_msg})",
             )
 
         record_audit_log(
@@ -1302,7 +1220,7 @@ def update_complaint_status(complaint_id: int):
             action="COMPLAINT_STATUS_UPDATED",
             resource_type="complaint",
             resource_id=complaint.tracking_code,
-            details={"old_status": old_status, "new_status": new_status, "tx_hash": receipt["tx_hash"]},
+            details={"old_status": old_status, "new_status": new_status, "tx_hash": tx_hash, "outbox_queued": receipt is None},
         )
 
         session.flush()
@@ -1339,10 +1257,9 @@ def escalate_complaint(complaint_id: int):
             return jsonify({"error": "Complaint is already escalated."}), 409
 
         reason_digest = compute_text_digest(reason)
-        try:
-            receipt = bc_service.escalate_complaint(complaint.on_chain_id, reason_digest)
-        except BlockchainUnavailableError as exc:
-            return jsonify({"error": str(exc), "code": "BLOCKCHAIN_UNAVAILABLE"}), 503
+        receipt, _outbox = dispatch_escalate_complaint(session, complaint, reason_digest, bc_service)
+        tx_hash = receipt["tx_hash"] if receipt else None
+        block_num = receipt["block_number"] if receipt else None
 
         old_status = complaint.status
         complaint.escalated = True
@@ -1357,21 +1274,8 @@ def escalate_complaint(complaint_id: int):
                 new_status="escalated",
                 remarks=reason,
                 remark_digest=reason_digest,
-                on_chain_tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
-            )
-        )
-        session.add(
-            BlockchainTransaction(
-                complaint_id=complaint.id,
-                tx_type="ESCALATE_COMPLAINT",
-                tx_hash=receipt["tx_hash"],
-                block_number=receipt["block_number"],
-                gas_used=receipt["gas_used"],
-                contract_address=receipt["contract_address"],
-                chain_id=receipt["chain_id"],
-                status="confirmed",
-                payload_hash=reason_digest,
+                on_chain_tx_hash=tx_hash,
+                block_number=block_num,
             )
         )
         record_audit_log(
@@ -1381,7 +1285,7 @@ def escalate_complaint(complaint_id: int):
             action="COMPLAINT_ESCALATED",
             resource_type="complaint",
             resource_id=complaint.tracking_code,
-            details={"reason": reason, "tx_hash": receipt["tx_hash"]},
+            details={"reason": reason, "tx_hash": tx_hash, "outbox_queued": receipt is None},
         )
 
         session.flush()

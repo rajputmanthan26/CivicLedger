@@ -150,7 +150,7 @@ def retry_all_outbox():
         pending = (
             session.query(BlockchainOutbox)
             .filter(BlockchainOutbox.status.in_(["PENDING", "FAILED"]))
-            .order_by(BlockchainOutbox.created_at.asc())
+            .order_by(BlockchainOutbox.id.asc())
             .all()
         )
         for ob in pending:
