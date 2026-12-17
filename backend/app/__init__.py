@@ -127,6 +127,11 @@ def create_app(test_config: dict | None = None) -> Flask:
     def payload_too_large(_err):
         return jsonify({"error": f"Uploaded file exceeds maximum allowed size ({Config.MAX_UPLOAD_MB} MB)."}), 413
 
+    @app.errorhandler(500)
+    def internal_server_error(err):
+        app.logger.exception("Unhandled server error: %s", err)
+        return jsonify({"error": "Internal server error while processing request."}), 500
+
     if not app.config.get("SKIP_SEED") and os.getenv("CIVICLEDGER_SKIP_CREATE_ALL") != "1":
         flask_env = os.getenv("FLASK_ENV", Config.FLASK_ENV).strip().lower()
         allow_demo_env = os.getenv("ENABLE_DEMO_SEED", "false" if flask_env == "production" else "true").strip().lower() == "true"

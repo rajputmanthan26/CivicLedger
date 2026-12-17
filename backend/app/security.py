@@ -159,7 +159,8 @@ def record_audit_log(
     ip = None
     ua = None
     try:
-        ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+        raw_ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+        ip = (raw_ip or "")[:128] or None
         ua = (request.user_agent.string or "")[:255]
     except RuntimeError:
         pass

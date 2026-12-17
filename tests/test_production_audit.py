@@ -154,3 +154,16 @@ def test_bootstrap_admin_from_env_idempotent(tmp_path, monkeypatch):
             admin = session.query(User).filter(User.email == "cloud.admin@civicledger.edu").first()
             assert admin is not None
             assert admin.role == "admin"
+
+
+def test_digest_and_audit_column_widths_fit_strict_mysql():
+    from app.models import AuditLog, BlockchainTransaction, ComplaintStatusHistory
+    from app.security import compute_complaint_keccak_hash, compute_text_digest
+
+    digest = compute_text_digest("INITIAL_SUBMISSION")
+    keccak_hash = compute_complaint_keccak_hash("CLG-2026-100001", "Title", "Description", "Roads and Potholes")
+    assert len(digest) == 71
+    assert len(keccak_hash) == 66
+    assert ComplaintStatusHistory.remark_digest.type.length >= len(digest)
+    assert BlockchainTransaction.payload_hash.type.length >= len(digest)
+    assert AuditLog.ip_address.type.length >= 128
