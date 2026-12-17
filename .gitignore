@@ -1,0 +1,26 @@
+# Python & Virtual Environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+instance/
+*.db
+*.sqlite3
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/backend/
+backend/model_bundle.pkl
+backend/instance/model_bundle.pkl
+
+# Node, Vite & Hardhat
+node_modules/
+frontend/dist/
+blockchain/artifacts/
+blockchain/cache/
+blockchain/.hardhat-cache/
+blockchain/deployment.json
+
+# Environment & Secrets
+.env
+.env.local
+*.log

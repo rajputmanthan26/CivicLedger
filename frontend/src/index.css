@@ -1,0 +1,50 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+    background-color: #f4f6f8;
+    color: #263445;
+  }
+
+  html.dark body {
+    background-color: #0b1522;
+    color: #e2e8f0;
+  }
+
+  html.high-contrast {
+    filter: contrast(1.12);
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-slate-200/90 bg-white shadow-sm transition-colors dark:border-slate-700/80 dark:bg-slate-900;
+  }
+
+  .input-field {
+    @apply w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#263445] placeholder:text-slate-400 focus:border-[#173B60] focus:outline-none focus:ring-2 focus:ring-[#173B60]/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-[#E98B32] dark:focus:ring-[#E98B32]/25;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#173B60] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#102D4A] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#E98B32] dark:text-slate-950 dark:hover:bg-[#d87d25];
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#263445] transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700;
+  }
+
+  .btn-green {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#13834B] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0f6d3e] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .tricolour-bar {
+    background: linear-gradient(90deg, #E98B32 0%, #E98B32 33.33%, #FFFFFF 33.33%, #FFFFFF 66.66%, #13834B 66.66%, #13834B 100%);
+  }
+}

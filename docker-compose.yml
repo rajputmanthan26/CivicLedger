@@ -1,0 +1,74 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: civicledger-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass123}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-civicledger}
+      MYSQL_USER: ${MYSQL_USER:-civicledger}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-civicledger123}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  blockchain:
+    image: node:20-alpine
+    container_name: civicledger-evm
+    working_dir: /app/blockchain
+    volumes:
+      - ./blockchain:/app/blockchain
+    command: sh -c "npm ci && npx hardhat node --hostname 0.0.0.0 --port 8545"
+    ports:
+      - "8545:8545"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: civicledger-api
+    depends_on:
+      mysql:
+        condition: service_healthy
+      blockchain:
+        condition: service_started
+    environment:
+      FLASK_ENV: production
+      SECRET_KEY: ${SECRET_KEY:-docker-prod-secret-key-min-32-chars}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-docker-prod-jwt-secret-min-32-chars}
+      DB_ENGINE: mysql
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: ${MYSQL_USER:-civicledger}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-civicledger123}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-civicledger}
+      WEB3_RPC_URL: http://blockchain:8545
+      PINATA_JWT: ${PINATA_JWT:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    ports:
+      - "5000:5000"
+    volumes:
+      - uploads_data:/app/backend/uploads
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: civicledger-web
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  mysql_data:
+  uploads_data:
